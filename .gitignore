@@ -1,1 +1,6 @@
-﻿README.md
+﻿__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+*.log
