@@ -4,3 +4,10 @@ build/
 dist/
 *.spec
 *.log
+Partition_Data/
+config.json
+安装包/
+*.pyc
+*.pyo
+.DS_Store
+Thumbs.db
