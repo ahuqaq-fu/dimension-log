@@ -7,15 +7,17 @@ import gc
 import sys
 from typing import Any, Dict, List, Optional
 
-from PyQt6.QtCore import QPoint, QRect, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QGuiApplication,
+    QKeySequence,
     QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
     QPixmap,
+    QShortcut,
 )
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -110,6 +112,36 @@ QPushButton#CloseTopBtn:hover {
     color: #FFFFFF;
     border-color: rgba(248, 113, 113, 210);
 }
+QPushButton#WinCtrlBtn {
+    background-color: rgba(255, 255, 255, 18);
+    color: #CBD5E1;
+    border: 1px solid rgba(255, 255, 255, 28);
+    border-radius: 9px;
+    padding: 5px 0px;
+    min-width: 32px;
+    font-size: 14px;
+    font-weight: 700;
+}
+QPushButton#WinCtrlBtn:hover {
+    background-color: rgba(56, 189, 248, 65);
+    color: #FFFFFF;
+    border-color: rgba(125, 211, 252, 190);
+}
+QPushButton#FullscreenCtrlBtn {
+    background-color: rgba(2, 132, 199, 75);
+    color: #E0F2FE;
+    border: 1px solid rgba(56, 189, 248, 120);
+    border-radius: 9px;
+    padding: 5px 0px;
+    min-width: 32px;
+    font-size: 14px;
+    font-weight: 700;
+}
+QPushButton#FullscreenCtrlBtn:hover {
+    background-color: rgba(2, 132, 199, 150);
+    color: #FFFFFF;
+    border-color: rgba(125, 211, 252, 210);
+}
 QComboBox#ModelFilter {
     background-color: rgba(15, 23, 42, 185);
     color: #F8FAFC;
@@ -184,6 +216,10 @@ class DashboardWindow(QWidget):
         self._current_filter = "全部模型"
         self._latest_stats: Dict[str, Any] = {}
         self._collector: Any = None
+        # 进入全屏前的最大化状态，退出全屏时恢复
+        self._zoom_before_fullscreen = "normal"
+        # 最近一次非最小化缩放状态，供从托盘唤起时恢复
+        self._last_zoom_state = "normal"
 
         # 大屏隐藏 8 秒后释放壁纸缓存并回收闲置内存页
         self._cache_release_timer = QTimer(self)
@@ -204,6 +240,14 @@ class DashboardWindow(QWidget):
         self._init_ui()
         self._restore_geometry()
         self.refresh_data()
+
+        # F11 全屏 / Esc 退出全屏（窗口级快捷键，不影响输入框）
+        self._shortcut_fullscreen = QShortcut(QKeySequence("F11"), self)
+        self._shortcut_fullscreen.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._shortcut_fullscreen.activated.connect(self.toggle_fullscreen)
+        self._shortcut_escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        self._shortcut_escape.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._shortcut_escape.activated.connect(self._exit_fullscreen)
 
     # ------------------------------------------------------------------
     # UI 布局构建
@@ -265,6 +309,25 @@ class DashboardWindow(QWidget):
         self.btn_settings.setToolTip("会话明细 · 导入与录入 · 运行日志 · 费用采集 · 分区与热键")
         self.btn_settings.clicked.connect(lambda: self.open_settings("sessions"))
         header_bar.addWidget(self.btn_settings)
+
+        # 窗口控制：最小化 / 最大化-还原 / 大屏全屏
+        self.btn_minimize = QPushButton("—")
+        self.btn_minimize.setObjectName("WinCtrlBtn")
+        self.btn_minimize.setToolTip("最小化到任务栏（单击胶囊或 Win+空格 可唤起）")
+        self.btn_minimize.clicked.connect(self.showMinimized)
+        header_bar.addWidget(self.btn_minimize)
+
+        self.btn_maximize = QPushButton("□")
+        self.btn_maximize.setObjectName("WinCtrlBtn")
+        self.btn_maximize.setToolTip("最大化 / 还原（也可双击标题栏）")
+        self.btn_maximize.clicked.connect(self.toggle_maximize)
+        header_bar.addWidget(self.btn_maximize)
+
+        self.btn_fullscreen = QPushButton("⛶")
+        self.btn_fullscreen.setObjectName("FullscreenCtrlBtn")
+        self.btn_fullscreen.setToolTip("大屏全屏 / 退出全屏（F11）")
+        self.btn_fullscreen.clicked.connect(self.toggle_fullscreen)
+        header_bar.addWidget(self.btn_fullscreen)
 
         self.btn_hide = QPushButton("✕")
         self.btn_hide.setObjectName("CloseTopBtn")
@@ -757,6 +820,76 @@ class DashboardWindow(QWidget):
         self.refresh_data()
 
     # ------------------------------------------------------------------
+    # 窗口控制：最小化 / 最大化-还原 / 大屏全屏
+    # ------------------------------------------------------------------
+    def _is_zoomed(self) -> bool:
+        return bool(self.isMaximized() or self.isFullScreen())
+
+    def _sync_window_buttons(self) -> None:
+        """根据当前窗口状态刷新按钮图标与提示（含系统级 Win+↑ / F11 触发的状态变化）。"""
+        if self.isMaximized():
+            self.btn_maximize.setText("❐")
+            self.btn_maximize.setToolTip("还原窗口（也可双击标题栏）")
+        else:
+            self.btn_maximize.setText("□")
+            self.btn_maximize.setToolTip("最大化 / 还原（也可双击标题栏）")
+        if self.isFullScreen():
+            self.btn_fullscreen.setText("⤡")
+            self.btn_fullscreen.setToolTip("退出全屏（F11）")
+        else:
+            self.btn_fullscreen.setText("⛶")
+            self.btn_fullscreen.setToolTip("大屏全屏 / 退出全屏（F11）")
+
+    def toggle_maximize(self) -> None:
+        """最大化 / 还原；若处于全屏则先退出全屏。"""
+        if self.isFullScreen():
+            self.showNormal()
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+        self._sync_window_buttons()
+        self.update_backdrop()
+
+    def toggle_fullscreen(self) -> None:
+        """大屏全屏 / 退出全屏；从最大化进入全屏时，退出后恢复最大化。"""
+        if self.isFullScreen():
+            self.showNormal()
+            if self._zoom_before_fullscreen == "maximized":
+                self.showMaximized()
+        else:
+            self._zoom_before_fullscreen = "maximized" if self.isMaximized() else "normal"
+            self.showFullScreen()
+        self._sync_window_buttons()
+        self.update_backdrop()
+
+    def _exit_fullscreen(self) -> None:
+        if self.isFullScreen():
+            self.toggle_fullscreen()
+
+    def changeEvent(self, event: Any) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            # 兼容系统快捷键（Win+↑/↓、F11）等外部触发的状态切换
+            if self.isFullScreen():
+                self._last_zoom_state = "fullscreen"
+            elif self.isMaximized():
+                self._last_zoom_state = "maximized"
+            elif not self.isMinimized():
+                self._last_zoom_state = "normal"
+            if hasattr(self, "btn_maximize"):
+                self._sync_window_buttons()
+            if self.isVisible():
+                QTimer.singleShot(0, self.update_backdrop)
+
+    def mouseDoubleClickEvent(self, event: Any) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 72:
+            self.toggle_maximize()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    # ------------------------------------------------------------------
     # 壁纸裁剪渲染、隐藏释放缓存 & 窗口拖拽/缩放/记忆位置
     # ------------------------------------------------------------------
     def _release_hidden_backdrop(self) -> None:
@@ -784,6 +917,9 @@ class DashboardWindow(QWidget):
             self.resize(w, h)
 
     def _save_geometry(self) -> None:
+        # 最大化/全屏时的 geometry 是屏幕尺寸，不能写回普通窗口位置
+        if self._is_zoomed():
+            return
         g = self.geometry()
         self.config.set(
             "dashboard_geometry",
@@ -818,6 +954,7 @@ class DashboardWindow(QWidget):
         # 确保窗口坐标仍在有效屏幕范围内
         if QGuiApplication.screenAt(self.geometry().center()) is None:
             self._restore_geometry()
+        # 先按普通状态显示，再套用此前的最大化/全屏状态
         self.showNormal()
         self.update_backdrop()
         if sys.platform == "win32":
@@ -831,6 +968,13 @@ class DashboardWindow(QWidget):
                 u32.SetForegroundWindow(hwnd)
             except Exception:
                 pass
+        if self._last_zoom_state == "fullscreen":
+            self.showFullScreen()
+        elif self._last_zoom_state == "maximized":
+            self.showMaximized()
+        self._sync_window_buttons()
+        if self._is_zoomed():
+            self.update_backdrop()
         self.raise_()
         self.activateWindow()
 
@@ -858,7 +1002,11 @@ class DashboardWindow(QWidget):
         self.update_backdrop()
 
     def mousePressEvent(self, event: Any) -> None:  # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 72:
+        if (
+            not self._is_zoomed()
+            and event.button() == Qt.MouseButton.LeftButton
+            and event.position().y() <= 72
+        ):
             self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()
             return
@@ -884,9 +1032,16 @@ class DashboardWindow(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
-        rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
-        clip_path = QPainterPath()
-        clip_path.addRoundedRect(rect, 20.0, 20.0)
+        # 最大化/全屏时铺满屏幕，不绘制圆角（否则四角会出现透明缺口）
+        zoomed = self._is_zoomed()
+        if zoomed:
+            rect = QRectF(0, 0, self.width(), self.height())
+            clip_path = QPainterPath()
+            clip_path.addRect(rect)
+        else:
+            rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+            clip_path = QPainterPath()
+            clip_path.addRoundedRect(rect, 20.0, 20.0)
         painter.setClipPath(clip_path)
 
         if self._backdrop_pixmap and not self._backdrop_pixmap.isNull():

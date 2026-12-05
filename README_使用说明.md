@@ -1,4 +1,4 @@
-# 次元记录 (Dimension Log) v2.6 使用说明
+# 次元记录 (Dimension Log) v2.7 使用说明
 
 **次元记录 (Dimension Log)** 是一款专为 Windows 10/11 打造的桌面级 AI Token 与费用监测分析工具，部署于 `E:\次元记录\`。
 
@@ -10,6 +10,7 @@
   - **设置**一站整合：**会话明细**（逐轮下钻与缓存节省）、**导入与录入**（手动录入 + 批量 JSON/CSV 导入 + 全量同步）、**运行日志**（滚动诊断日志 + 14 大采集源状态）、**费用与采集源**、**分区与热键**。
 - **15 大本机 AI 工具自动增量采集**：Antigravity、Gemini CLI、DeepSeek Harness (DSH `.zstd`)、OpenAI Codex、GitHub Copilot、OpenCode、Claude Code、Cursor、Cline / Roo / Kilo Code、Windsurf、Continue、Aider、OpenClaw、LM Studio、**WorkBuddy**，支持 Prompt Cache 命中节省估算与近两月动态模型过滤。
 - **任务栏胶囊防消失**：任务栏开启自动隐藏或 Explorer 重启后，胶囊沿用最后一次可见位置并自动恢复显示，不再被系统托盘矩形带出屏幕。
+- **大屏窗口控制**：顶栏新增 `最小化 / 最大化-还原 / 大屏全屏` 按钮；支持双击标题栏切换最大化、`F11` 切换全屏、`Esc` 退出全屏；从托盘唤起时自动恢复此前的最大化/全屏状态。
 - **极简历史月度对比与独立数据分区**：默认数据位于 `Partition_Data/`（`active/` 按月分库、`prev_month/` 上月快照、`archive/` 上上月 SHA256 校验 ZIP 归档、`logs/` 滚动诊断日志）；大屏隐藏 15 秒后自动释放全屏壁纸缓存降低后台内存。
 
 ## 快捷操作与发布目录
