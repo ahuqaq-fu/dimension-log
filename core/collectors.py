@@ -8,6 +8,7 @@
 5. GitHub Copilot: ~/.copilot/data.db 及 ~/.copilot/session-state/**/*.jsonl
 6. OpenCode: ~/.local/share/opencode/opencode.db
 7. Claude Code: ~/.claude/projects/**/*.jsonl
+15. WorkBuddy: ~/.workbuddy/logs/**/*.log（agent.model_call.completed 事件）
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -248,7 +250,7 @@ def _connect_readonly_sqlite(db_path: Path) -> sqlite3.Connection:
 
 
 class AutoCollectorService:
-    """后台增量采集 7 大本机 AI 客户端 Token 消耗（含缓存与会话追踪）。"""
+    """后台增量采集 15 大本机 AI 客户端 Token 消耗（含缓存与会话追踪）。"""
 
     def __init__(
         self,
@@ -1397,6 +1399,100 @@ class AutoCollectorService:
         return rows, updated_sigs
 
     # ------------------------------------------------------------------
+    # 15. WorkBuddy (~/.workbuddy/logs/**/*.log)
+    # ------------------------------------------------------------------
+    def _collect_workbuddy(self, force_all: bool = False) -> tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+        """采集 WorkBuddy 模型调用日志中的 token 用量。
+
+        WorkBuddy 会在 ~/.workbuddy/logs/YYYY-MM-DD/*.log 中写入
+        `agent.model_call.completed` 事件，包含 model / input_tokens /
+        output_tokens / cached_read_tokens / event_id 等字段。
+        """
+        rows: List[Dict[str, Any]] = []
+        updated_sigs: Dict[str, Dict[str, Any]] = {}
+        log_root = Path.home() / ".workbuddy" / "logs"
+        if not log_root.exists():
+            return rows, updated_sigs
+
+        for lf in sorted(log_root.glob("**/*.log")):
+            sig = self._stat_sig(lf) if force_all else self._file_changed(lf)
+            if sig is None:
+                continue
+            prev_entry = {} if force_all else (self._state.get(str(lf)) or {})
+            prev_offset = int(prev_entry.get("offset", 0))
+            if prev_offset > sig["size"] or prev_offset < 0:
+                prev_offset = 0
+            new_offset = prev_offset
+
+            try:
+                with lf.open("rb") as fp:
+                    fp.seek(prev_offset)
+                    while True:
+                        line_start = fp.tell()
+                        raw_line = fp.readline()
+                        if not raw_line:
+                            break
+                        if not raw_line.endswith(b"\n"):
+                            new_offset = line_start
+                            break
+                        new_offset = fp.tell()
+                        if b"agent.model_call.completed" not in raw_line:
+                            continue
+
+                        text = raw_line.decode("utf-8", errors="replace")
+                        timestamp: Any = lf.stat().st_mtime
+                        match = re.match(
+                            r"\[(\d{1,2}/\d{1,2}/\d{4},\s*\d{1,2}:\d{2}:\d{2}\s*[AP]M\.\d+)\]",
+                            text,
+                        )
+                        if match:
+                            try:
+                                timestamp = datetime.strptime(
+                                    match.group(1), "%m/%d/%Y, %I:%M:%S %p.%f"
+                                ).timestamp()
+                            except Exception:
+                                pass
+
+                        brace = text.find("{")
+                        if brace < 0:
+                            continue
+                        try:
+                            obj = json.loads(text[brace:])
+                        except Exception:
+                            continue
+                        if not isinstance(obj, dict) or obj.get("event_name") != "agent.model_call.completed":
+                            continue
+
+                        inp = int(obj.get("input_tokens") or 0)
+                        out = int(obj.get("output_tokens") or 0)
+                        cached = int(obj.get("cached_read_tokens") or 0)
+                        total = int(obj.get("total_tokens") or 0) or (inp + out)
+                        if total <= 0:
+                            continue
+
+                        event_id = str(obj.get("event_id") or "")
+                        conv = str(obj.get("conversation_id") or "")
+                        model = str(obj.get("model") or "workbuddy").strip()
+                        rows.append(
+                            {
+                                "model": f"WorkBuddy ({model})",
+                                "input_tokens": inp,
+                                "output_tokens": out,
+                                "cached_tokens": cached,
+                                "total_tokens": total,
+                                "timestamp": timestamp,
+                                "source": "workbuddy",
+                                "session_id": f"workbuddy:{conv[:12]}" if conv else "workbuddy:local",
+                                "note": f"event={event_id[:12]} cached={cached}",
+                                "external_id": f"workbuddy:{event_id or lf.name + ':' + str(line_start)}",
+                            }
+                        )
+                updated_sigs[str(lf)] = {**sig, "offset": new_offset}
+            except Exception:
+                continue
+        return rows, updated_sigs
+
+    # ------------------------------------------------------------------
     # 统一同步与后台轮询线程
     # ------------------------------------------------------------------
     def sync_once(self, force_all: bool = False) -> Dict[str, Any]:
@@ -1425,6 +1521,7 @@ class AutoCollectorService:
                 ("aider", self._collect_aider),
                 ("openclaw", self._collect_openclaw),
                 ("lmstudio", self._collect_lmstudio),
+                ("workbuddy", self._collect_workbuddy),
             )
             for key, fn in collectors_map:
                 if not cfg_col.get(key, True):

@@ -135,6 +135,9 @@ class TaskbarDockWidget(QWidget):
         self._locked = bool(self.config.get("dock_locked", True))
         self._pinned = bool(self.config.get("dock_pinned_to_taskbar", True))
         self._top_tick_count = 0
+        # 任务栏自动隐藏时 Shell_TrayWnd 会移出屏幕，缓存最后一次可见矩形避免胶囊消失
+        self._last_tray_rect: Optional[QRect] = None
+        self._last_notify_rect: Optional[QRect] = None
 
         self.setWindowTitle("次元记录 · 任务栏胶囊")
         self.setWindowFlags(
@@ -228,11 +231,15 @@ class TaskbarDockWidget(QWidget):
     # Windows 任务栏精确贴靠与 HWND_TOPMOST 保活
     # ------------------------------------------------------------------
     def _detect_taskbar_rects_logical(self) -> Optional[Tuple[QRect, Optional[QRect]]]:
-        """检测 Windows 任务栏 (Shell_TrayWnd) 及托盘区 (TrayNotifyWnd) 的 Qt 逻辑坐标。"""
+        """检测任务栏逻辑坐标；自动隐藏时沿用最后一次可见位置，避免胶囊被带出屏幕。"""
         screen = QGuiApplication.primaryScreen()
         if not screen:
             return None
         dpr = max(1.0, float(screen.devicePixelRatio()))
+        sg = screen.geometry()
+
+        tray_q: Optional[QRect] = None
+        notify_q: Optional[QRect] = None
 
         if sys.platform == "win32":
             try:
@@ -243,37 +250,52 @@ class TaskbarDockWidget(QWidget):
                         tw = r_tray.right - r_tray.left
                         th = r_tray.bottom - r_tray.top
                         if tw > 100 and th > 20:
-                            tray_q = QRect(
+                            cand = QRect(
                                 int(round(r_tray.left / dpr)),
                                 int(round(r_tray.top / dpr)),
                                 int(round(tw / dpr)),
                                 int(round(th / dpr)),
                             )
-                            notify_q: Optional[QRect] = None
-                            notify_hwnd = _user32.FindWindowExW(tray_hwnd, None, "TrayNotifyWnd", None)
-                            if notify_hwnd:
-                                r_not = _RECT()
-                                if _user32.GetWindowRect(notify_hwnd, ctypes.byref(r_not)):
-                                    nw = r_not.right - r_not.left
-                                    nh = r_not.bottom - r_not.top
-                                    if nw > 20 and nh > 16:
-                                        notify_q = QRect(
-                                            int(round(r_not.left / dpr)),
-                                            int(round(r_not.top / dpr)),
-                                            int(round(nw / dpr)),
-                                            int(round(nh / dpr)),
-                                        )
-                            return tray_q, notify_q
+                            # 自动隐藏时 Shell_TrayWnd 会被移出屏幕；只接受与屏幕有实质交集的矩形
+                            if cand.intersects(sg) and cand.top() < sg.bottom() - 8 and cand.height() >= 24:
+                                tray_q = cand
+                                notify_hwnd = _user32.FindWindowExW(tray_hwnd, None, "TrayNotifyWnd", None)
+                                if notify_hwnd:
+                                    r_not = _RECT()
+                                    if _user32.GetWindowRect(notify_hwnd, ctypes.byref(r_not)):
+                                        nw = r_not.right - r_not.left
+                                        nh = r_not.bottom - r_not.top
+                                        if nw > 20 and nh > 16:
+                                            nq = QRect(
+                                                int(round(r_not.left / dpr)),
+                                                int(round(r_not.top / dpr)),
+                                                int(round(nw / dpr)),
+                                                int(round(nh / dpr)),
+                                            )
+                                            if nq.intersects(sg):
+                                                notify_q = nq
             except Exception:
                 pass
+
+        if tray_q is not None:
+            self._last_tray_rect = tray_q
+            self._last_notify_rect = notify_q
+            return tray_q, notify_q
+
+        # 任务栏自动隐藏/未就绪：沿用最后一次可见位置，杜绝胶囊消失
+        if self._last_tray_rect is not None and self._last_tray_rect.intersects(sg):
+            return self._last_tray_rect, self._last_notify_rect
 
         # 回退方案：使用屏幕全区域与可用工作区差值计算底部任务栏区域
         full = screen.geometry()
         avail = screen.availableGeometry()
         bar_h = full.bottom() - avail.bottom()
-        if bar_h >= 24:
-            return QRect(full.x(), avail.bottom() + 1, full.width(), bar_h), None
-        return QRect(full.x(), full.bottom() - 44, full.width(), 44), None
+        if bar_h < 24:
+            bar_h = 40
+        fallback = QRect(full.x(), full.bottom() - bar_h + 1, full.width(), bar_h)
+        self._last_tray_rect = fallback
+        self._last_notify_rect = None
+        return fallback, None
 
     def _get_tray_icon_left_logical(self, tray_rect: QRect) -> Optional[int]:
         """若本应用系统托盘图标位于任务栏可见区，返回其逻辑左边界作为额外避让参考。"""
@@ -356,7 +378,9 @@ class TaskbarDockWidget(QWidget):
 
     def hideEvent(self, event: Any) -> None:  # noqa: N802
         super().hideEvent(event)
-        self._top_timer.stop()
+        # 用户主动隐藏时停表；系统原因导致的隐藏保留看门狗以便自动恢复
+        if not bool(self.config.get("show_taskbar_capsule", True)):
+            self._top_timer.stop()
 
     def _restore_position(self) -> None:
         pos = self.config.get("dock_position") or {}
@@ -402,6 +426,9 @@ class TaskbarDockWidget(QWidget):
 
     def _keep_pinned_on_taskbar(self) -> None:
         if not self.isVisible():
+            # 系统或任务栏重启导致的隐藏可自动恢复；用户主动隐藏由配置控制
+            if bool(self.config.get("show_taskbar_capsule", True)) and self._pinned:
+                self.show()
             return
         # 每 ~4.8 秒静默复核一次系统托盘左边界，仅当真实偏移 > 6px 才移动
         self._top_tick_count += 1

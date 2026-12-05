@@ -1002,6 +1002,7 @@ class SettingsDialog(QDialog):
             ("aider", "Aider"),
             ("openclaw", "OpenClaw"),
             ("lmstudio", "LM Studio"),
+            ("workbuddy", "WorkBuddy"),
         )
         col_grid = QGridLayout()
         col_grid.setSpacing(6)

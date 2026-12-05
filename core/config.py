@@ -28,6 +28,7 @@ DEFAULT_MODEL_COLORS: Dict[str, str] = {
     "Aider": "#84CC16",
     "OpenClaw": "#EC4899",
     "LM Studio": "#6366F1",
+    "WorkBuddy": "#22D3EE",
     "Ollama": "#94A3B8",
     # ---- 模型家族配色（get_model_color 按子串匹配，通用名必须排在具体名之后）----
     "GPT-OSS": "#FDBA74",
@@ -108,7 +109,7 @@ def default_config(app_root: Path | None = None) -> Dict[str, Any]:
         "dock_position": {"x": None, "y": None},
         "dock_pinned_to_taskbar": True,
         "dock_locked": True,
-        "show_taskbar_capsule": False,
+        "show_taskbar_capsule": True,
         "dock_hover_delay_ms": 500,
         "dashboard_geometry": {"x": None, "y": None, "w": 1180, "h": 760},
         "wallpaper_mode": "wallpaper_engine",  # "wallpaper_engine" | "system" | "custom"
@@ -154,6 +155,7 @@ def default_config(app_root: Path | None = None) -> Dict[str, Any]:
             "aider": True,
             "openclaw": True,
             "lmstudio": True,
+            "workbuddy": True,
         },
     }
 

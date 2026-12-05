@@ -242,7 +242,7 @@ def main() -> int:
 
     act_toggle_capsule = QAction("显示任务栏悬浮胶囊", tray_menu)
     act_toggle_capsule.setCheckable(True)
-    act_toggle_capsule.setChecked(bool(config.get("show_taskbar_capsule", False)))
+    act_toggle_capsule.setChecked(bool(config.get("show_taskbar_capsule", True)))
 
     def _on_toggle_capsule(checked: bool) -> None:
         config.set("show_taskbar_capsule", checked, autosave=True)
@@ -309,7 +309,7 @@ def main() -> int:
     app.aboutToQuit.connect(_cleanup)
 
     # 9. 按配置决定是否显示任务栏悬浮胶囊，启动时展开主大屏（或 --minimized 仅驻留托盘）
-    if bool(config.get("show_taskbar_capsule", False)):
+    if bool(config.get("show_taskbar_capsule", True)):
         dock.show()
     if not args.minimized:
         dashboard.show_and_focus()
